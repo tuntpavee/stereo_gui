@@ -1,141 +1,177 @@
-import cv2
+import argparse
 import os
 import tkinter as tk
-from tkinter import ttk
+from tkinter import filedialog, ttk
+
+import cv2
 from PIL import Image, ImageTk
 
-# --- Variables ---
-frame_width = 320
-frame_height = 240
-full_res_width = 1280
-full_res_height = 720
-recording = False
-frame_count = 0
-goal_frames = 0
-save_path = ""
+PREVIEW_SIZE = (320, 240)
+FULL_RES = (1280, 720)
+FRAME_INTERVAL_MS = 30
+BG_IMAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "image.png")
+ACCENT = "#d63384"
 
-# --- GUI Setup ---
-window = tk.Tk()
-window.title("OpenCV GUI with Hello Kitty Background")
-window.geometry("1000x600")
 
-# Load and display background image
-bg_image_path = "image.png"
-bg_img = Image.open(bg_image_path)
-bg_img = bg_img.resize((1000, 600))  # Resize as needed
-bg_photo = ImageTk.PhotoImage(bg_img)
+def open_camera(index):
+    cap = cv2.VideoCapture(index)
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, FULL_RES[0])
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FULL_RES[1])
+    return cap
 
-# Canvas with background image
-canvas = tk.Canvas(window, width=1000, height=600)
-canvas.pack(fill="both", expand=True)
-canvas.create_image(0, 0, image=bg_photo, anchor="nw")
 
-# Frames
-left_frame = tk.Frame(window, bg='white')
-right_frame = tk.Frame(window, bg='white')
-canvas.create_window(20, 20, anchor="nw", window=left_frame)
-canvas.create_window(700, 20, anchor="nw", window=right_frame)
+def to_photo(frame):
+    preview = cv2.resize(frame, PREVIEW_SIZE)
+    return ImageTk.PhotoImage(Image.fromarray(cv2.cvtColor(preview, cv2.COLOR_BGR2RGB)))
 
-# --- Left (Camera Views + Progress Bar) ---
-progress_label = tk.Label(left_frame, text="0%", bg='white')
-progress_label.pack()
 
-progress = ttk.Progressbar(left_frame, length=frame_width * 2)
-progress.pack(pady=(0, 10))
+class StereoCaptureApp:
+    def __init__(self, root, left_index, right_index):
+        self.root = root
+        self.caps = (open_camera(left_index), open_camera(right_index))
+        self.recording = False
+        self.saved = 0
+        self.goal = 0
+        self.save_dirs = None
 
-# Camera Feed Labels
-cam0_label = tk.Label(left_frame)
-cam0_label.pack(side="left", padx=5)
+        root.title("Stereo Calibration Capture")
+        root.geometry("1000x600")
+        root.protocol("WM_DELETE_WINDOW", self.close)
 
-cam1_label = tk.Label(left_frame)
-cam1_label.pack(side="right", padx=5)
+        canvas = tk.Canvas(root, width=1000, height=600, highlightthickness=0)
+        canvas.pack(fill="both", expand=True)
+        if os.path.exists(BG_IMAGE):
+            self.bg_photo = ImageTk.PhotoImage(Image.open(BG_IMAGE).resize((1000, 600)))
+            canvas.create_image(0, 0, image=self.bg_photo, anchor="nw")
 
-# --- Right Frame: Inputs ---
-label_style = {'fg': '#d63384', 'bg': 'white', 'font': ('Helvetica', 12, 'bold')}
-entry_style = {'font': ('Helvetica', 12), 'width': 30}
+        left = tk.Frame(root, bg="white")
+        right = tk.Frame(root, bg="white")
+        canvas.create_window(20, 20, anchor="nw", window=left)
+        canvas.create_window(700, 20, anchor="nw", window=right)
 
-tk.Label(right_frame, text="How many full-res frames:", **label_style).pack(anchor='w', padx=7, pady=(7, 0))
-frame_count_entry = tk.Entry(right_frame, **entry_style)
-frame_count_entry.pack(padx=5, pady=(0, 10))
+        self.progress_label = tk.Label(left, text="0%", bg="white")
+        self.progress_label.pack()
+        self.progress = ttk.Progressbar(left, length=PREVIEW_SIZE[0] * 2)
+        self.progress.pack(pady=(0, 10))
 
-tk.Label(right_frame, text="Folder name to create:", **label_style).pack(anchor='w', padx=7, pady=(7, 0))
-subfolder_entry = tk.Entry(right_frame, **entry_style)
-subfolder_entry.pack(padx=5, pady=(0, 10))
+        self.cam_labels = []
+        for side in ("left", "right"):
+            label = tk.Label(left, text=f"{side} camera", bg="white")
+            label.pack(side=side, padx=5)
+            self.cam_labels.append(label)
 
-tk.Label(right_frame, text="Base path to save:", **label_style).pack(anchor='w', padx=7, pady=(7, 0))
-folder_entry = tk.Entry(right_frame, **entry_style)
-folder_entry.pack(padx=5, pady=(0, 10))
+        label_style = {"fg": ACCENT, "bg": "white", "font": ("Helvetica", 12, "bold")}
+        entry_style = {"font": ("Helvetica", 12), "width": 30}
 
-start_button = tk.Button(right_frame, text="Start Recording", command=lambda: start_recording(), bg="#d63384", fg="white")
-start_button.pack(pady=10)
+        self.count_entry = self.add_field(right, "Number of stereo pairs:", "30", label_style, entry_style)
+        self.name_entry = self.add_field(right, "Folder name to create:", "calib", label_style, entry_style)
+        self.base_entry = self.add_field(right, "Base path to save:", os.getcwd(), label_style, entry_style)
+        tk.Button(right, text="Browse...", command=self.browse).pack(pady=(0, 10))
 
-# --- Functions ---
-def update_frame():
-    global frame_count
+        self.start_button = tk.Button(right, text="Start Recording", command=self.toggle_recording, bg=ACCENT, fg="white")
+        self.start_button.pack(pady=10)
 
-    ret0, frame0 = cap0.read()
-    ret1, frame1 = cap1.read()
+        self.status = tk.Label(right, text="Ready", bg="white", fg="#555", wraplength=260, justify="left")
+        self.status.pack(padx=7, pady=(0, 7), anchor="w")
 
-    if ret0:
-        preview0 = cv2.resize(frame0, (frame_width, frame_height))
-        frame_rgb0 = cv2.cvtColor(preview0, cv2.COLOR_BGR2RGB)
-        img0 = Image.fromarray(frame_rgb0)
-        imgtk0 = ImageTk.PhotoImage(image=img0)
-        cam0_label.imgtk = imgtk0
-        cam0_label.configure(image=imgtk0)
+        self.update_frame()
 
-    if ret1:
-        preview1 = cv2.resize(frame1, (frame_width, frame_height))
-        frame_rgb1 = cv2.cvtColor(preview1, cv2.COLOR_BGR2RGB)
-        img1 = Image.fromarray(frame_rgb1)
-        imgtk1 = ImageTk.PhotoImage(image=img1)
-        cam1_label.imgtk = imgtk1
-        cam1_label.configure(image=imgtk1)
+    @staticmethod
+    def add_field(parent, text, default, label_style, entry_style):
+        tk.Label(parent, text=text, **label_style).pack(anchor="w", padx=7, pady=(7, 0))
+        entry = tk.Entry(parent, **entry_style)
+        entry.insert(0, default)
+        entry.pack(padx=5, pady=(0, 10))
+        return entry
 
-    if recording and ret0 and frame_count < goal_frames:
-        full_res = cv2.resize(frame0, (full_res_width, full_res_height))
-        filename = os.path.join(save_path, f"frame_{frame_count:04d}.jpg")
-        cv2.imwrite(filename, full_res)
-        frame_count += 1
-        progress['value'] = (frame_count / goal_frames) * 100
-        progress_label.config(text=f"{int(progress['value'])}%")
+    def browse(self):
+        folder = filedialog.askdirectory(initialdir=self.base_entry.get() or os.getcwd())
+        if folder:
+            self.base_entry.delete(0, tk.END)
+            self.base_entry.insert(0, folder)
 
-    window.after(30, update_frame)
+    def set_status(self, text, error=False):
+        self.status.config(text=text, fg="#c00" if error else "#555")
 
-def start_recording():
-    global recording, goal_frames, save_path, frame_count
+    def toggle_recording(self):
+        if self.recording:
+            self.stop_recording(f"Stopped at {self.saved} pairs")
+            return
 
-    try:
-        goal_frames = int(frame_count_entry.get())
-        subfolder_name = subfolder_entry.get().strip()
-        base_path = folder_entry.get().strip()
+        try:
+            goal = int(self.count_entry.get())
+        except ValueError:
+            self.set_status("Number of pairs must be a whole number", error=True)
+            return
+        name = self.name_entry.get().strip()
+        base = self.base_entry.get().strip()
+        if goal <= 0 or not name or not base:
+            self.set_status("Enter a positive pair count, a folder name and a base path", error=True)
+            return
 
-        if not subfolder_name or not base_path:
-            raise ValueError("Both subfolder and base path must be provided.")
+        root_dir = os.path.join(base, name)
+        self.save_dirs = (os.path.join(root_dir, "left"), os.path.join(root_dir, "right"))
+        for path in self.save_dirs:
+            os.makedirs(path, exist_ok=True)
 
-        save_path = os.path.join(base_path, subfolder_name)
-        os.makedirs(save_path, exist_ok=True)
+        self.goal = goal
+        self.saved = 0
+        self.progress["value"] = 0
+        self.progress_label.config(text="0%")
+        self.recording = True
+        self.start_button.config(text="Stop Recording")
+        self.set_status(f"Saving to {root_dir}")
 
-        frame_count = 0
-        progress['value'] = 0
-        progress_label.config(text="0%")
-        recording = True
-    except Exception as e:
-        print(f"[Error] {e}")
+    def stop_recording(self, message):
+        self.recording = False
+        self.start_button.config(text="Start Recording")
+        self.set_status(message)
 
-# --- Open Cameras ---
-cap0 = cv2.VideoCapture(0)  # First webcam
-cap1 = cv2.VideoCapture(1)  # Second webcam
-cap0.set(cv2.CAP_PROP_FRAME_WIDTH, full_res_width)
-cap0.set(cv2.CAP_PROP_FRAME_HEIGHT, full_res_height)
-cap1.set(cv2.CAP_PROP_FRAME_WIDTH, full_res_width)
-cap1.set(cv2.CAP_PROP_FRAME_HEIGHT, full_res_height)
+    def save_pair(self, frames):
+        for folder, frame in zip(self.save_dirs, frames):
+            full = cv2.resize(frame, FULL_RES)
+            cv2.imwrite(os.path.join(folder, f"frame_{self.saved:04d}.jpg"), full)
+        self.saved += 1
+        percent = self.saved / self.goal * 100
+        self.progress["value"] = percent
+        self.progress_label.config(text=f"{int(percent)}%")
+        if self.saved >= self.goal:
+            self.stop_recording(f"Done: {self.saved} pairs saved")
 
-# --- Main Loop ---
-update_frame()
-window.mainloop()
+    def update_frame(self):
+        frames = []
+        for cap, label in zip(self.caps, self.cam_labels):
+            ok, frame = cap.read()
+            frames.append(frame if ok else None)
+            if ok:
+                photo = to_photo(frame)
+                label.configure(image=photo)
+                label.image = photo
 
-# --- Cleanup ---
-cap0.release()
-cap1.release()
-cv2.destroyAllWindows()
+        if self.recording:
+            if all(f is not None for f in frames):
+                self.save_pair(frames)
+            else:
+                self.set_status("A camera returned no frame; pair skipped", error=True)
+
+        self.root.after(FRAME_INTERVAL_MS, self.update_frame)
+
+    def close(self):
+        for cap in self.caps:
+            cap.release()
+        self.root.destroy()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Capture synchronized stereo image pairs for calibration.")
+    parser.add_argument("--left", type=int, default=0, help="left camera index")
+    parser.add_argument("--right", type=int, default=1, help="right camera index")
+    args = parser.parse_args()
+
+    root = tk.Tk()
+    StereoCaptureApp(root, args.left, args.right)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
