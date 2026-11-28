@@ -1,5 +1,7 @@
 # Stereo Camera GUI & Depth Estimation
 
+[![CI](https://github.com/tuntpavee/stereo_gui/actions/workflows/ci.yml/badge.svg)](https://github.com/tuntpavee/stereo_gui/actions/workflows/ci.yml)
+
 A small Tkinter app that shows two webcams side by side and records matching **left/right image pairs**, which are used to calibrate a stereo camera. With that calibration, stereo matching turns the disparity between the two views into depth, so the system can measure how far an object is from the camera.
 
 ## Testing result
@@ -26,7 +28,7 @@ Depth follows the standard stereo relation `Z = f · B / d` (focal length × bas
 ## Capture app
 
 ```bash
-pip install opencv-python pillow
+pip install -r requirements.txt
 python app.py                    # left camera 0, right camera 1
 python app.py --left 1 --right 0 # swap the cameras
 ```
